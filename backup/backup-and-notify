@@ -1,5 +1,5 @@
 #!/usr/bin/env fish
-set -g fish_trace on
+# set -g fish_trace on
 
 set -g log (mktemp)
 set -g host_name (hostname)
@@ -15,7 +15,7 @@ function main
         exit 1
     end
 
-    if not -q _flag_delay
+    if set -q _flag_delay
         set delay "$_flag_delay"
     end
 
