@@ -1,78 +1,90 @@
 #!/usr/bin/env fish
-# set -g fish_trace on
+set -g fish_trace on
 
-set -g backup_base_dir "/media/backup"
-set -f log (mktemp)
-
-set -g source_dir $argv[1]
-set -g backup_dir $argv[2]
-set -g app_name (path basename $source_dir)
+set -g log (mktemp)
 set -g host_name (hostname)
-set -g script_dir (status dirname)
+set -g mount_dir ""
 
 function main
+    set -l delay 10
+    set -l return_code 0
+    argparse 'mount-dir=' 'delay=' -- $argv
+    or return 1
+    if not set -q _flag_mount_dir
+        echo "Error: --mount_dir are required." >&2
+        exit 1
+    end
+
+    if not -q _flag_delay
+        set delay "$_flag_delay"
+    end
+
+    set mount_dir $_flag_mount_dir
+    if test (count $argv) -eq 0; or test (math (count $argv) % 2) -ne 0
+        echo "Error: Expected an even number of positional arguments for pairs." >&2
+        exit 1
+    end
+    sudo mount $_flag_mount_dir
+    or exit 2
+    while test (count $argv) -gt 0
+        set source_dir $argv[1]
+        set target_dir $argv[2]
+        set -e argv[1..2]
+        backup "$source_dir" "$target_dir" > "$log" 2>&1
+        set -l rc $status
+        cat "$log" | tee /dev/tty | aha | send_email $rc "$source_dir"
+        if test $rc -ne 0
+            set return_code 10
+        end
+        echo "Delay $delay before next backup"
+        sleep "$delay"
+    end
+    exit $return_code
+end
+
+function backup
+    set -l current_dir (pwd)
+    cd "$argv[1]" \
+    && pwd \
+    && rootlesskit /app/dar/darw create "/$argv[2]" "." --delta sig --compression=zstd:5
+    set -l rc $status
+    cd "$current_dir"
+    return $rc
+end
+
+function send_email --argument-names rc subject
     begin
-        if backup 2>&1 | tee $log
+        cat
+        if test "$rc" -eq 0
             echo -e '\a'
         end
-    end 2>&1 \
-    | tee /dev/tty | aha | /app/mutt/app.sh \
+    end | /app/mutt/app.sh \
         --success-phrase (echo -e '\a') \
         --from "dragon.windree@gmail.com" \
         --from-name "$host_name - App Backup" \
         --content-type text/html \
-        --subject "$app_name" \
+        --subject "$subject" \
         windree@dragonsoul.com
 end
 
-function backup
-    begin
-        if mountpoint -q $backup_base_dir
-            sudo umount $backup_base_dir \
-            || return -1
-        end
-        sudo mount $backup_base_dir \
-        || return -2
-        cd $source_dir \
-        && pwd \
-        && rootlesskit /app/dar/darw create \
-            $backup_base_dir/$backup_dir \
-            "." \
-            --prune "*/.git" --slice 1G --delta sig --compression=zstd:5 \
-        || return -3
-        sudo umount $backup_base_dir
-    end
-end
+function cleanup --on-event fish_exit 
+    set -l exit_code $status
+    
+    functions -e cleanup
 
-function cleanup
-    # Erase the fish_exit handler immediately so cleanup never runs twice
-    functions -e _on_exit
-
-    if set -q log; and test -n "$log"
-        rm -f "$log"
+    if test $exit_code -ne 0
+        echo "Script failed with exit code $exit_code. Running cleanup..." | aha | send_email "$exit_code" "FATAL: backup script failed"
     end
 
-    if mountpoint -q "$backup_base_dir"
-        sudo umount "$backup_base_dir"
-        or exit 1
-    end
-end
-
-function cleanup  --on-event fish_exit 
     rm -f $log
-    if mountpoint -q $backup_base_dir
-        sudo umount $backup_base_dir
-        or exit 1
+    
+    if test -n "$mount_dir"; and mountpoint -q "$mount_dir"
+        sudo umount "$mount_dir"
+        set -l rc $status
+        if test $rc -ne 0
+            echo "Unmount failed with exit code $rc. Running cleanup..." | aha | send_email "$rc" "FATAL: backup script failed"
+        end
     end
 end
 
-function _on_exit --on-event fish_exit
-    cleanup
-end
-
-function _on_signal --on-signal INT --on-signal TERM
-    cleanup
-    exit 1
-end
-
-main
+main $argv
