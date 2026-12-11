@@ -30,7 +30,7 @@ set -g versions_dir "$target_dir/$versions_dir_name"
 set -g version_dir "$versions_dir/$timestamp"
 
 rsync -e "ssh -i '$ssh_key'" \
-      -a --progress \
+      -a --no-perms --progress \
       --exclude="$trash_dir_name" \
       --exclude="$versions_dir_name" \
       --delete-during \

@@ -1,5 +1,7 @@
 #!/usr/bin/env fish
 # !tags: #sync-data #cifs
+# set -g fish_trace 1
+
 set -l SCRIPT_DIR (cd (dirname (status filename)); and pwd)
 source "$SCRIPT_DIR/functions/log"
 
@@ -36,7 +38,10 @@ function main
     end
 
     log_info "Mounting CIFS share $source_share to $mountpoint..."
-    while not mount -t cifs "$source_share" "$mountpoint" -o credentials="$credentials",ro
+    while not sudo mount -t cifs \
+            "$source_share" \
+            "$mountpoint" \
+            -o credentials="$credentials",vers=3.1.1,uid=(id -u),gid=(id -g),iocharset=utf8,actimeo=3600,rsize=4194304,ro
         log_error "Mount failed; retrying in 30 seconds..." >&2
         sleep 30
     end
@@ -55,6 +60,7 @@ end
 function rsync_files --argument-names source_dir target_dir
     rsync -a \
         --progress \
+        --no-perms \
         --delete-during \
         --exclude '$RECYCLE.BIN' \
         --exclude "System Volume Information" \
@@ -78,7 +84,7 @@ function cleanup --on-event fish_exit
     log_info "Unmounting CIFS share from $mountpoint..."
     set -l unmounted false
     for attempt in (seq 1 10)
-        if umount "$mountpoint"
+        if sudo umount "$mountpoint"
             set unmounted true
             break
         end
@@ -89,8 +95,8 @@ function cleanup --on-event fish_exit
     end
 
     if test "$unmounted" != "true"
-        log_error "Error: Failed to unmount $mountpoint after 10 attempts; skipping directory removal." >&2
-        return 1
+        log_warning "Error: Failed to unmount $mountpoint after 10 attempts; skipping directory removal." >&2
+        return 0
     end
 
     log_info "Removing temporary mount point $mountpoint..."
