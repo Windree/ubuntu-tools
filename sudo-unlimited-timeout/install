@@ -3,8 +3,6 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 error=0
 
-sudoers_dir=etc/sudoers.d
-
 rsync -ac --no-links --info=NAME --no-perms --no-owner --no-group "$SCRIPT_DIR/files/" / || error=1
 
 output=$(cd "$SCRIPT_DIR/files" && find . -type f)
