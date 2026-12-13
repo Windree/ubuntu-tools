@@ -24,8 +24,12 @@ function main
         echo "Error: Expected an even number of positional arguments for pairs." >&2
         exit 1
     end
-    sudo mount $_flag_mount_dir
-    or exit 2
+    
+    if not mountpoint -q /media/backup
+        sudo mount $_flag_mount_dir 2>&1
+        or exit 2
+    end
+    
     while test (count $argv) -gt 0
         set source_dir $argv[1]
         set target_dir $argv[2]
