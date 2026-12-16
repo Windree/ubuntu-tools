@@ -24,24 +24,26 @@ function main
         echo "Error: Expected an even number of positional arguments for pairs." >&2
         exit 1
     end
-    
+
     if not mountpoint -q /media/backup
         sudo mount $_flag_mount_dir 2>&1
         or exit 2
     end
-    
+
     while test (count $argv) -gt 0
         set source_dir $argv[1]
         set target_dir $argv[2]
         set -e argv[1..2]
-        backup "$source_dir" "$target_dir" > "$log" 2>&1
+        backup "$source_dir" "$target_dir" >"$log" 2>&1
         set -l rc $status
         cat "$log" | tee /dev/tty | aha | send_email $rc "$source_dir"
         if test $rc -ne 0
             set return_code 10
         end
-        echo "Delay $delay before next backup"
-        sleep "$delay"
+        if test (count $argv) -gt 0
+            echo "Delay $delay before next backup"
+            sleep "$delay"
+        end
     end
     exit $return_code
 end
@@ -49,8 +51,8 @@ end
 function backup
     set -l current_dir (pwd)
     cd "$argv[1]" \
-    && pwd \
-    && rootlesskit /app/dar/darw create "/$argv[2]" "." --delta sig --compression=zstd:5
+        && pwd \
+        && rootlesskit /app/dar/darw create "$argv[2]" "." --delta sig --compression=zstd:5
     set -l rc $status
     cd "$current_dir"
     return $rc
@@ -71,9 +73,9 @@ function send_email --argument-names rc subject
         windree@dragonsoul.com
 end
 
-function cleanup --on-event fish_exit 
+function cleanup --on-event fish_exit
     set -l exit_code $status
-    
+
     functions -e cleanup
 
     if test $exit_code -ne 0
@@ -81,7 +83,7 @@ function cleanup --on-event fish_exit
     end
 
     rm -f $log
-    
+
     if test -n "$mount_dir"; and mountpoint -q "$mount_dir"
         sudo umount "$mount_dir"
         set -l rc $status
