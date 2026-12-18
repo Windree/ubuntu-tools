@@ -1,13 +1,13 @@
 #!/usr/bin/env fish
 
 function main
-    set -l jobs (get_cpu_count)
     if test (count $argv) -ge 1
-        set jobs $argv[1]
+        set raw_root $argv[2]
     end
 
+    set -l jobs (get_cpu_count)
     if test (count $argv) -ge 2
-        set raw_root $argv[2]
+        set jobs $argv[1]
     end
 
     if not test -d "$raw_root"
