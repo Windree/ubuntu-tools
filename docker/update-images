@@ -1,6 +1,29 @@
 #!/usr/bin/env fish
 
+function print_usage
+    echo "Usage: "(status basename)" [SEARCH_DIR] [JOBS]"
+    echo ""
+    echo "Pull and rebuild all docker-compose.yml projects in parallel."
+    echo ""
+    echo "Arguments:"
+    echo "  SEARCH_DIR   Directory to search recursively (default: current directory)"
+    echo "  JOBS         Number of parallel workers (default: CPU core count)"
+    echo ""
+    echo "Options:"
+    echo "  -h, --help   Show this help message and exit"
+end
+
 function main
+    if contains -- "-h" $argv; or contains -- "--help" $argv
+        print_usage
+        exit 0
+    end
+
+    if test (count $argv) -gt 2
+        echo "[ERROR] Too many arguments." >&2
+        print_usage >&2
+        exit 1
+    end
 
     set -l raw_root (pwd)
     if test (count $argv) -ge 1
@@ -14,8 +37,16 @@ function main
 
     if not test -d "$raw_root"
         echo "[ERROR] Directory does not exist: $raw_root" >&2
+        print_usage >&2
         exit 1
     end
+
+    if not string match -qr '^[1-9][0-9]*$' -- "$jobs"
+        echo "[ERROR] Invalid parallel job count: '$jobs' (must be a positive integer)." >&2
+        print_usage >&2
+        exit 1
+    end
+
     set -l search_root (realpath "$raw_root")
 
     set -l docker_mode (detect_docker_mode)
@@ -111,11 +142,12 @@ function update_compose_project --argument-names file log_dir
     mkdir -p (dirname "$log_file")
 
     echo "[START] $project (project name: $compose_project)"
+
     docker compose -p "$compose_project" -f "$file" pull --policy always > "$log_file" 2>&1
     and docker compose -p "$compose_project" -f "$file" build --no-cache >> "$log_file" 2>&1
 
     if test $status -eq 0
-        echo "[DONE]  $project"
+        echo "[DONE]  $project (see $log_file)"
         echo "$project" > "$log_file.ok"
     else
         echo "[FAIL]  $project (check $log_file)"
@@ -127,9 +159,9 @@ function get_cpu_count
     if command -q nproc
         nproc
     else if command -q sysctl
-        sysctl -n hw.ncpu 2>/dev/null; or echo 4
+        sysctl -n hw.ncpu 2>/dev/null
     else
-        echo 4
+        echo 0
     end
 end
 
