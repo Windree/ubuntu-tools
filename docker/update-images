@@ -1,6 +1,8 @@
 #!/usr/bin/env fish
 
 function main
+
+    set -l raw_root (pwd)
     if test (count $argv) -ge 1
         set raw_root $argv[2]
     end
