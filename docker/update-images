@@ -1,0 +1,149 @@
+#!/usr/bin/env fish
+
+function main
+    set -l jobs (get_cpu_count)
+    if test (count $argv) -ge 1
+        set jobs $argv[1]
+    end
+
+    if test (count $argv) -ge 2
+        set raw_root $argv[2]
+    end
+
+    if not test -d "$raw_root"
+        echo "[ERROR] Directory does not exist: $raw_root" >&2
+        exit 1
+    end
+    set -l search_root (realpath "$raw_root")
+
+    set -l docker_mode (detect_docker_mode)
+    or exit 1
+
+    set -l log_dir (mktemp -d)
+    echo "Docker Mode: $docker_mode | Parallel Jobs: $jobs | Path: $search_root"
+    echo "Logs will be saved to: $log_dir"
+
+    set -l start_time (date +%s)
+    run_parallel_updates "$search_root" "$jobs" "$log_dir"
+    set -l end_time (date +%s)
+    set -l elapsed (format_duration (math $end_time - $start_time))
+
+    print_report "$docker_mode" "$log_dir" "$elapsed"
+    exit $status
+end
+
+function format_duration --argument-names total_seconds
+    set -l hours (math -s0 "$total_seconds / 3600")
+    set -l mins (math -s0 "($total_seconds % 3600) / 60")
+    set -l secs (math -s0 "$total_seconds % 60")
+
+    if test $hours -gt 0
+        printf "%dh %dm %ds" $hours $mins $secs
+    else if test $mins -gt 0
+        printf "%dm %ds" $mins $secs
+    else
+        printf "%ds" $secs
+    end
+end
+
+function print_report --argument-names docker_mode log_dir elapsed
+    set -l ok_markers (find "$log_dir" -type f -name "*.log.ok" | sort)
+    set -l fail_markers (find "$log_dir" -type f -name "*.log.fail" | sort)
+
+    set -l succeeded (count $ok_markers)
+    set -l failed (count $fail_markers)
+    set -l total (math $succeeded + $failed)
+
+    echo ""
+    echo "========================================"
+    echo "           EXECUTION REPORT             "
+    echo "========================================"
+    echo "Docker Mode    : $docker_mode"
+    echo "Execution Time : $elapsed"
+    echo "Total Projects : $total"
+    echo "Succeeded      : $succeeded"
+    echo "Failed         : $failed"
+    echo "Log Directory  : $log_dir"
+    echo "========================================"
+
+    if test $succeeded -gt 0
+        echo ""
+        echo "--- SUCCEEDED PROJECTS ---"
+        for marker in $ok_markers
+            set -l proj (cat "$marker")
+            echo "  [OK] $proj"
+        end
+    end
+
+    if test $failed -gt 0
+        echo ""
+        echo "--- FAILED PROJECTS ---"
+        for marker in $fail_markers
+            set -l proj (cat "$marker")
+            set -l log_file (string replace -r '\.fail$' '' "$marker")
+            echo "  [FAIL] $proj ($log_file)"
+            cat "$log_file"
+            echo "----------------------------------------"
+        end
+        return 1
+    end
+
+    return 0
+end
+
+function run_parallel_updates --argument-names search_root jobs log_dir
+    set -l worker_fn (functions update_compose_project | string collect)
+
+    find "$search_root" -type f -name "docker-compose.yml" -print0 2>/dev/null | \
+        xargs -0 -P "$jobs" -I {} fish -c "
+            $worker_fn
+            update_compose_project \$argv[1] \$argv[2]
+        " "{}" "$log_dir"
+end
+
+function update_compose_project --argument-names file log_dir
+    set -l project (dirname "$file")
+    set -l compose_project (string lower (string replace -ra "[^a-zA-Z0-9_-]" "_" (string trim -l -c "/" "$project")))
+    set -l log_file "$log_dir$project.log"
+
+    mkdir -p (dirname "$log_file")
+
+    echo "[START] $project (project name: $compose_project)"
+    docker compose -p "$compose_project" -f "$file" pull --policy always > "$log_file" 2>&1
+    and docker compose -p "$compose_project" -f "$file" build --no-cache >> "$log_file" 2>&1
+
+    if test $status -eq 0
+        echo "[DONE]  $project"
+        echo "$project" > "$log_file.ok"
+    else
+        echo "[FAIL]  $project (check $log_file)"
+        echo "$project" > "$log_file.fail"
+    end
+end
+
+function get_cpu_count
+    if command -q nproc
+        nproc
+    else if command -q sysctl
+        sysctl -n hw.ncpu 2>/dev/null; or echo 4
+    else
+        echo 4
+    end
+end
+
+function detect_docker_mode
+    set -l sec_opts (docker info --format '{{json .SecurityOptions}}' 2>/dev/null)
+    if test $status -ne 0
+        echo "[ERROR] Cannot connect to the Docker daemon. Is Docker running?" >&2
+        return 1
+    end
+
+    if string match -q "*rootless*" -- "$sec_opts"
+        echo "Rootless"
+    else
+        echo "[WARN] Docker is running in ROOT mode (not rootless)." >&2
+        echo "Root"
+    end
+end
+
+main $argv
