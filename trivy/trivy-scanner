@@ -1,0 +1,167 @@
+#!/usr/bin/env fish
+# set -g fish_trace on
+
+function show_help
+    set -l script_name (basename (status --current-filename))
+    echo "Usage: $script_name [OPTIONS]"
+    echo ""
+    echo "Scans all running Docker containers for HIGH and CRITICAL vulnerabilities"
+    echo "using Trivy and sends HTML reports via email."
+    echo ""
+    echo "Options:"
+    echo "  -d, --delay-interval <seconds>  Pause duration between image scans (default: 0)"
+    echo "  -t, --temp-dir <path>           Directory for temporary files and rootfs extraction (default: /tmp)"
+    echo "  -h, --help                      Show this help message and exit"
+end
+
+function main
+    # Parse command line arguments
+    argparse 'h/help' 'd/delay-interval=' 't/temp-dir=' -- $argv
+    or return 1
+
+    if set -q _flag_help
+        show_help
+        return 0
+    end
+
+    set -l delay_interval 0
+    if set -q _flag_delay_interval
+        set delay_interval $_flag_delay_interval
+    end
+
+    set -l temp_dir "/tmp"
+    if set -q _flag_temp_dir
+        set temp_dir $_flag_temp_dir
+    end
+
+    if not test -d "$temp_dir"
+        echo "Error: Temporary directory does not exist: $temp_dir" >&2
+        return 1
+    end
+
+    # Resolve template path relative to the script directory
+    set -l script_dir (dirname (status --current-filename))
+    set -l output_template "$script_dir/templates/html.tpl"
+
+    if not test -f "$output_template"
+        echo "Error: Template file not found at $output_template" >&2
+        return 1
+    end
+
+    set -l host_name (hostname)
+
+    # Get unique full image IDs (sha256:...) of all running containers
+    set -l image_ids (docker ps -q | xargs -r docker inspect --format '{{.Image}}' | sort -u)
+    set -l images_count (count $image_ids)
+    set -l image_index 0
+
+    set -g log_file (mktemp -p "$temp_dir")
+    for image_id in $image_ids
+        set image_index (math $image_index + 1)
+        set -l image_name (get_image_name "$image_id")
+
+        echo "Scanning [$image_index/$images_count]: $image_name ($image_id)..."
+
+        if scan_image "$image_id" "$image_name" "$output_template" "$log_file" "$temp_dir"
+            echo -e '\a' >> "$log_file"
+        end
+
+        cat "$log_file" | /app/mutt/app.sh \
+            --success-phrase (echo -e '\a') \
+            --from "dragon.windree@gmail.com" \
+            --from-name "$host_name - Trivy" \
+            --content-type text/html \
+            --subject "$image_name" \
+            windree@dragonsoul.com
+
+        if test "$delay_interval" -gt 0 -a "$image_index" -lt "$images_count"
+            echo "Waiting $delay_interval seconds before next scan..."
+            sleep $delay_interval
+        end
+    end
+end
+
+function scan_image --argument-names image_id image_name output_template log_file temp_dir
+    # Clear previous output before running Trivy
+    echo -n > "$log_file"
+
+    # 1. Standard path: image still exists in Docker's local image store
+    if docker image inspect "$image_id" >/dev/null 2>&1
+        trivy image \
+          --scanners vuln \
+          --severity HIGH,CRITICAL \
+          --ignore-unfixed \
+          --no-progress \
+          --format template \
+          --template "@$output_template" \
+          -o "$log_file" \
+          "$image_id"
+        return $status
+    end
+
+    # 2. Fallback path: image was pruned/rebuilt while container is still running
+    set -l container_id (docker ps -q | xargs -r docker inspect --format '{{.Id}} {{.Image}}' | awk -v img="$image_id" '$2 == img {print $1; exit}')
+    if test -z "$container_id"
+        return 1
+    end
+
+    # Unpack container filesystem directly into a temporary directory (no intermediate .tar file needed)
+    set -g tmp_rootfs (mktemp -d -p "$temp_dir")
+    docker export "$container_id" | tar --no-same-owner --no-same-permissions -xf - -C "$tmp_rootfs"
+    or begin
+        remove "$tmp_rootfs"
+        set -e tmp_rootfs
+        return 1
+    end
+
+    trivy rootfs \
+      --scanners vuln \
+      --severity HIGH,CRITICAL \
+      --ignore-unfixed \
+      --no-progress \
+      --format template \
+      --template "@$output_template" \
+      -o "$log_file" \
+      "$tmp_rootfs"
+    set -l rc $status
+
+    remove "$tmp_rootfs"
+    set -e tmp_rootfs
+    return $rc
+end
+
+function get_image_name --argument-names image_id
+    # Try getting the tag from the image itself
+    set -l image_name (docker image inspect --format '{{if .RepoTags}}{{index .RepoTags 0}}{{else}}{{.Config.Image}}{{end}}' "$image_id" 2>/dev/null)
+
+    # If the image was deleted/rebuilt, read Config.Image and container Name from the running container
+    if test -z "$image_name"
+        set -l info (docker ps -q | xargs -r docker inspect --format '{{.Image}}|{{.Config.Image}}|{{.Name}}' | awk -F'|' -v img="$image_id" '$1 == img {sub(/^\//, "", $3); print $2 " (" $3 ")"; exit}')
+        if test -n "$info"
+            set image_name "$info"
+        else
+            set image_name (string sub -l 12 (string replace 'sha256:' '' "$image_id"))
+        end
+    end
+
+    echo "$image_name"
+end
+
+function remove --argument-names path
+    if test -z "$path"; or not test -e "$path"
+        return 0
+    end
+    chmod -R u+w "$path" 2>/dev/null
+    rm -rf "$path"
+end
+
+function cleanup --on-process-exit %self
+    if set -q log_file
+        remove "$log_file"
+    end
+    if set -q tmp_rootfs
+        remove "$tmp_rootfs"
+    end
+end
+
+main $argv
