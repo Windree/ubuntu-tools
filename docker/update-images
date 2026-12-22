@@ -141,7 +141,7 @@ function update_compose_project --argument-names file log_dir
 
     mkdir -p (dirname "$log_file")
 
-    echo "[START] $project (project name: $compose_project)"
+    echo "[START] $project (project name: $compose_project; progress: $log_file)"
 
     docker compose -p "$compose_project" -f "$file" pull --policy always > "$log_file" 2>&1
     and docker compose -p "$compose_project" -f "$file" build --no-cache >> "$log_file" 2>&1
